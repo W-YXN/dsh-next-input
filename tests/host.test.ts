@@ -238,22 +238,24 @@ test('native Cordis registration removes the route and aborts hanging generation
     const connection = ctx.get('connection');
     assert.ok(connection);
     const shared = connection.createSharedFetchHandler('/api');
+    // 0.2.1 dispatches as an explicit Peer; the shared browser Peer is the owner.
+    const peer = connection.browserPeer;
     const fetchRequest = () => new Request('http://localhost/api/next-input/suggest', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ type: 'client-request', rpcId: 'native-request', method: RPC_ENDPOINT, payload: request }),
     });
-    assert.equal((await shared.fetch(fetchRequest())).status, 200);
+    assert.equal((await shared.fetch(fetchRequest(), peer)).status, 200);
     fixture.ports.llm.stream = () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) });
-    const pending = shared.fetch(fetchRequest());
+    const pending = shared.fetch(fetchRequest(), peer);
     await new Promise(resolve => setImmediate(resolve));
     await fiber.dispose();
     const retired = await (await pending).json();
     assert.equal(retired.result.value.suggestion, null);
-    assert.equal((await shared.fetch(fetchRequest())).status, 404);
+    assert.equal((await shared.fetch(fetchRequest(), peer)).status, 404);
     const replacement = ctx.plugin({ name, inject, Config, apply }, {});
     await replacement.await();
     await replacement.dispose();
-    assert.equal((await shared.fetch(fetchRequest())).status, 404);
+    assert.equal((await shared.fetch(fetchRequest(), peer)).status, 404);
   } finally {
     await ctx.fiber.dispose();
   }
