@@ -94,11 +94,11 @@ export function createSuggestionHost(ports: HostPorts, config: () => NextInputCo
         let context = contexts.get(agent);
         if (!context) { context = createContextPreparer(); contexts.set(agent, context); }
         stage = 'context';
-        const prepared = await context.prepare({ llm: ports.llm, route, messages: agent.session.deriveMessages(), signal: combined });
+        const prepared = await context.prepare({ llm: ports.llm, route, messages: agent.session.deriveMessages(), signal: combined, diagnostic });
         if (combined.aborted || revision !== capturedRevision || !eligible(request, agent)) return nullResult(request);
         stage = 'generation';
         const suggestion = await generateSuggestion({ llm: ports.llm, route,
-          summary: prepared.summary, transcript: prepared.recent, maxSuggestionChars: policy.maxSuggestionChars, signal: combined });
+          summary: prepared.summary, transcript: prepared.recent, maxSuggestionChars: policy.maxSuggestionChars, signal: combined, diagnostic });
         if (combined.aborted || revision !== capturedRevision || !eligible(request, agent)) return nullResult(request);
         diagnostic('host-success');
         return { ok: true, value: { ...request, suggestion, generatedAt: Date.now() } };

@@ -185,3 +185,19 @@ test('compression failures and ignored cancellation share suggestion error handl
   abort.abort(new Error('compressed request canceled'));
   await assert.rejects(pending, /compressed request canceled/u);
 });
+
+
+test('diagnostics expose only approved failure categories, never provider details', async () => {
+  const codes: string[] = [];
+  const run = async (code: string) => generateSuggestion({
+    llm: { async *stream() { yield { type: 'finish' as const, reason: { kind: 'error' as const,
+      failure: { code, message: 'secret prompt and credentials', status: 400 } } }; } },
+    route: { provider: 'provider', model: 'model' },
+    transcript: [{ role: 'assistant', text: 'private conversation' }], maxSuggestionChars: 240,
+    signal: new AbortController().signal, diagnostic: value => codes.push(value),
+  });
+  await assert.rejects(run('INVALID_REQUEST'));
+  await assert.rejects(run('private-provider-text'));
+  assert.deepEqual(codes, ['llm-finish-invalid-request', 'llm-http-4xx', 'llm-finish-other', 'llm-http-4xx']);
+  assert.equal(JSON.stringify(codes).includes('private'), false);
+});

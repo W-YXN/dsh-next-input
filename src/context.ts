@@ -25,6 +25,7 @@ export interface PrepareContextInput {
   /** Only Session.deriveMessages(), never the superseded append-only log. */
   messages: readonly Message[];
   signal: AbortSignal;
+  diagnostic?: (code: string) => void;
 }
 export interface PreparedContext { summary: string | null; recent: TranscriptLine[] }
 
@@ -160,7 +161,7 @@ export function createContextPreparer(): {
         const updated = await summarizeConversation({
           llm: input.llm, route: input.route, previousSummary: summary,
           transcript: prefix.slice(covered, end).map(({ role, text }) => ({ role, text })),
-          maxSummaryChars: SUMMARY_CHARS, signal: input.signal,
+          maxSummaryChars: SUMMARY_CHARS, signal: input.signal, diagnostic: input.diagnostic,
         });
         input.signal.throwIfAborted();
         summary = updated;

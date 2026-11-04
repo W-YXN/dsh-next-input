@@ -267,7 +267,7 @@ test('diagnostics distinguish failure stages without exposing provider errors', 
   const codes: string[] = [];
   const host = createSuggestionHost(fixture.ports, () => fixture.policy, code => codes.push(code));
   assert.equal((await host.suggest(request, signal())).ok, false);
-  assert.deepEqual(codes, ['host-request-start', 'host-generation-failed']);
+  assert.deepEqual(codes, ['host-request-start', 'llm-stream-other', 'host-generation-failed']);
   assert.equal(JSON.stringify(codes).includes('secret'), false);
   fixture.policy.timeoutMs = 5;
   fixture.ports.llm.stream = () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) });

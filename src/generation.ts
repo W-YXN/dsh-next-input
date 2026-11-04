@@ -1,5 +1,15 @@
 import type { GenerateOptions, LlmCallConfig, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm';
 
+const FAILURE_CODES = new Set(['NO_ADAPTER', 'UNKNOWN_MODEL', 'MODEL_UNSUPPORTED', 'CLIENT_UPGRADE_REQUIRED',
+  'INVALID_REQUEST', 'UNSUPPORTED_CONTENT', 'UNSUPPORTED_REASONING_EFFORT', 'MALFORMED_RESPONSE',
+  'EMPTY_RESPONSE', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT', 'ABORTED', 'MISSING_CREDENTIAL',
+  'INVALID_CREDENTIAL', 'AUTH', 'SERVER', 'QUOTA', 'ACCOUNT_QUOTA', 'CONTEXT_WINDOW_EXCEEDED', 'RATE_LIMIT',
+  'HTTP_400', 'HTTP_401', 'HTTP_403', 'HTTP_404', 'HTTP_429', 'HTTP_500', 'HTTP_502', 'HTTP_503', 'UNKNOWN']);
+function safeFailureCode(value: unknown): string {
+  const code = typeof value === 'string' ? value : '';
+  return FAILURE_CODES.has(code) ? code.toLowerCase().replaceAll('_', '-') : 'other';
+}
+
 export interface TranscriptLine { role: 'user' | 'assistant'; text: string }
 export interface LlmStreamPort {
   stream(options: GenerateOptions): AsyncIterable<StreamChunk>;
@@ -24,10 +34,17 @@ async function auxiliaryControls(input: {
   llm: LlmStreamPort;
   route: Pick<LlmCallConfig, 'provider' | 'model'>;
   signal: AbortSignal;
+  diagnostic?: (code: string) => void;
 }, textTokens: number): Promise<Pick<LlmCallConfig, 'reasoningEffort' | 'maxTokens'>> {
-  const info = input.llm.resolveModelInfo
-    ? await untilAborted(() => input.llm.resolveModelInfo!(input.route.provider, input.route.model, input.signal), input.signal)
-    : undefined;
+  let info: LlmResolvedModelInfo | undefined;
+  try {
+    info = input.llm.resolveModelInfo
+      ? await untilAborted(() => input.llm.resolveModelInfo!(input.route.provider, input.route.model, input.signal), input.signal)
+      : undefined;
+  } catch (error) {
+    input.diagnostic?.(`model-info-${safeFailureCode(error && typeof error === 'object' && 'code' in error ? error.code : undefined)}`);
+    throw error;
+  }
   input.signal.throwIfAborted();
   const efforts = info?.reasoning?.efforts;
   const disabled = efforts?.find(effort => effort.id === 'off') ?? efforts?.find(effort => effort.id === 'none');
@@ -45,6 +62,7 @@ export async function generateSuggestion(input: {
   summary?: string | null;
   maxSuggestionChars: number;
   signal: AbortSignal;
+  diagnostic?: (code: string) => void;
 }): Promise<string> {
   input.signal.throwIfAborted();
   if (input.transcript.length === 0 && !input.summary?.trim()) throw new Error('No conversation text');
@@ -63,7 +81,7 @@ export async function generateSuggestion(input: {
     ...controls,
     signal: input.signal,
   };
-  return collectTextResponse({ llm: input.llm, options, maxChars: input.maxSuggestionChars, singleLine: true });
+  return collectTextResponse({ llm: input.llm, options, maxChars: input.maxSuggestionChars, singleLine: true, diagnostic: input.diagnostic });
 }
 
 /** Compress older visible context without changing the Session's own surface. */
@@ -74,6 +92,7 @@ export async function summarizeConversation(input: {
   transcript: readonly TranscriptLine[];
   maxSummaryChars: number;
   signal: AbortSignal;
+  diagnostic?: (code: string) => void;
 }): Promise<string> {
   input.signal.throwIfAborted();
   if (!input.previousSummary && input.transcript.length === 0) throw new Error('No context to summarize');
@@ -95,7 +114,7 @@ export async function summarizeConversation(input: {
     ...controls,
     signal: input.signal,
   };
-  return collectTextResponse({ llm: input.llm, options, maxChars: input.maxSummaryChars, singleLine: false });
+  return collectTextResponse({ llm: input.llm, options, maxChars: input.maxSummaryChars, singleLine: false, diagnostic: input.diagnostic });
 }
 
 /** Share strict stream settlement and prompt cancellation across both auxiliary calls. */
@@ -104,6 +123,7 @@ async function collectTextResponse(input: {
   options: GenerateOptions & { signal: AbortSignal };
   maxChars: number;
   singleLine: boolean;
+  diagnostic?: (code: string) => void;
 }): Promise<string> {
   const { signal } = input.options;
   signal.throwIfAborted();
@@ -126,11 +146,20 @@ async function collectTextResponse(input: {
         bufferedChars += chunk.block.text.length - (blocks.get(chunk.index)?.length ?? 0);
         blocks.set(chunk.index, chunk.block.text);
       } else if (chunk.type === 'finish') {
-        if (chunk.reason.kind !== 'stop') throw new Error('Auxiliary generation failed');
+        if (chunk.reason.kind !== 'stop') {
+          const reason = chunk.reason;
+          if (reason.kind === 'error' || reason.kind === 'aborted') { input.diagnostic?.(`llm-finish-${safeFailureCode(reason.failure.code)}`); if (Number.isInteger(reason.failure.status) && reason.failure.status! >= 100 && reason.failure.status! <= 599) input.diagnostic?.(`llm-http-${Math.floor(reason.failure.status! / 100)}xx`); }
+          else input.diagnostic?.(reason.kind === 'max-tokens' ? 'llm-finish-max-tokens' : 'llm-finish-other');
+          finish = true;
+          throw new Error('Auxiliary generation failed');
+        }
         finish = true;
       }
-      if (bufferedChars > 16_384) throw new Error('Auxiliary output exceeds buffer limit');
+      if (bufferedChars > 16_384) { input.diagnostic?.('llm-buffer-limit'); throw new Error('Auxiliary output exceeds buffer limit'); }
     }
+  } catch (error) {
+    if (!finish) input.diagnostic?.(`llm-stream-${safeFailureCode(error && typeof error === 'object' && 'code' in error ? error.code : undefined)}`);
+    throw error;
   } finally {
     // The provider may also ignore return(); it must not hold the Host response
     // or plugin unload open. Its late rejection is explicitly consumed.
@@ -139,11 +168,11 @@ async function collectTextResponse(input: {
     }
   }
   signal.throwIfAborted();
-  if (!finish) throw new Error('Auxiliary stream has no terminal finish');
+  if (!finish) { input.diagnostic?.('llm-no-finish'); throw new Error('Auxiliary stream has no terminal finish'); }
   const text = [...blocks.entries()].sort(([left], [right]) => left - right).map(([, value]) => value).join('');
   // Controls are never allowed into a textarea placeholder or an accepted draft.
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text)) throw new Error('Invalid auxiliary text');
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text)) { input.diagnostic?.('llm-output-control'); throw new Error('Invalid auxiliary text'); }
   const normalized = input.singleLine ? text.replace(/\s+/gu, ' ').trim() : text.replace(/\r\n?/gu, '\n').trim();
-  if (!normalized || [...normalized].length > input.maxChars) throw new Error('Invalid auxiliary output length');
+  if (!normalized || [...normalized].length > input.maxChars) { input.diagnostic?.(!normalized ? 'llm-output-empty' : 'llm-output-too-long'); throw new Error('Invalid auxiliary output length'); }
   return normalized;
 }
