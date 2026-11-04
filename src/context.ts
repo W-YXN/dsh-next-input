@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { Message } from '@deepseek-ai/dsh-llm';
 import type { CompactionCheckpointSource } from '@deepseek-ai/dsh-compaction/checkpoint';
 import { summarizeConversation, type LlmStreamPort, type TranscriptLine } from './generation.js';
@@ -26,6 +27,7 @@ export interface PrepareContextInput {
   messages: readonly Message[];
   signal: AbortSignal;
   diagnostic?: (code: string) => void;
+  sessionId?: SessionId;
 }
 export interface PreparedContext { summary: string | null; recent: TranscriptLine[] }
 
@@ -161,7 +163,7 @@ export function createContextPreparer(): {
         const updated = await summarizeConversation({
           llm: input.llm, route: input.route, previousSummary: summary,
           transcript: prefix.slice(covered, end).map(({ role, text }) => ({ role, text })),
-          maxSummaryChars: SUMMARY_CHARS, signal: input.signal, diagnostic: input.diagnostic,
+          maxSummaryChars: SUMMARY_CHARS, signal: input.signal, diagnostic: input.diagnostic, sessionId: input.sessionId,
         });
         input.signal.throwIfAborted();
         summary = updated;

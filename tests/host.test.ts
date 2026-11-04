@@ -53,6 +53,7 @@ test('successful suggestion echoes immutable per-request ordering metadata and u
   assert.deepEqual({ ...result.value, generatedAt: 0 }, { ...request, suggestion: '请运行测试。', generatedAt: 0 });
   assert.equal(calls[0].provider, 'session-provider');
   assert.equal(calls[0].model, 'session-model');
+  assert.equal(calls[0].sessionId, 'session-1');
 });
 
 test('busy, queued, stale, failed, child and detached sessions produce no model call', async () => {
@@ -152,6 +153,7 @@ test('long history is summarized before suggesting and unchanged context reuses 
   assert.equal(first.ok && first.value.suggestion, '请继续验证测试。');
   assert.equal(fixture.calls.length, 2);
   assert.equal(fixture.calls[0].purpose, 'compaction');
+  assert.ok(fixture.calls.every(call => call.sessionId === 'session-1'));
   const framed = fixture.calls[1].messages[0].content[0] as { text: string };
   const suggestionContext = JSON.parse(framed.text);
   assert.equal(suggestionContext.summary, '用户要求保留 API，使用中文；尚待测试。');
@@ -289,4 +291,20 @@ test('client diagnostics accept only fixed codes and reject extra fields', async
   assert.equal((await send({ code: 'client-mounted' })).status, 200);
   assert.equal((await send({ code: 'client-mounted', text: 'private' })).status, 400);
   assert.equal((await send({ code: 'private' })).status, 400);
+});
+
+
+test('session identity reaches every auxiliary request for providers requiring session routing', async () => {
+  const fixture = setup(async function* (options) {
+    if (options.sessionId !== 'session-1') {
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_REQUEST', message: 'missing session routing' } } };
+      return;
+    }
+    yield { type: 'text-delta', index: 0, text: options.purpose === 'compaction' ? '先前对话摘要' : '请继续。' };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  });
+  fixture.agent.session.deriveMessages = () => longHistory();
+  const result = await fixture.host.suggest(request, signal());
+  assert.equal(result.ok && result.value.suggestion, '请继续。');
+  assert.deepEqual(fixture.calls.map(call => call.sessionId), ['session-1', 'session-1']);
 });

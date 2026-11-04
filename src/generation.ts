@@ -1,3 +1,4 @@
+import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { GenerateOptions, LlmCallConfig, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm';
 
 const FAILURE_CODES = new Set(['NO_ADAPTER', 'UNKNOWN_MODEL', 'MODEL_UNSUPPORTED', 'CLIENT_UPGRADE_REQUIRED',
@@ -78,6 +79,7 @@ export async function generateSuggestion(input: {
   maxSuggestionChars: number;
   signal: AbortSignal;
   diagnostic?: (code: string) => void;
+  sessionId?: SessionId;
 }): Promise<string> {
   input.signal.throwIfAborted();
   if (input.transcript.length === 0 && !input.summary?.trim()) { input.diagnostic?.('llm-no-context'); throw new Error('No conversation text'); }
@@ -85,6 +87,7 @@ export async function generateSuggestion(input: {
   const options: GenerateOptions & { signal: AbortSignal } = {
     provider: input.route.provider,
     model: input.route.model,
+    sessionId: input.sessionId,
     system: [
       'Suggest one plausible next reply that the human user could send to the assistant in this conversation.',
       'Use the same language as the user. Return only a short natural-language reply, with no prefix, quotes, explanation, Markdown, or code.',
@@ -108,6 +111,7 @@ export async function summarizeConversation(input: {
   maxSummaryChars: number;
   signal: AbortSignal;
   diagnostic?: (code: string) => void;
+  sessionId?: SessionId;
 }): Promise<string> {
   input.signal.throwIfAborted();
   if (!input.previousSummary && input.transcript.length === 0) throw new Error('No context to summarize');
@@ -115,6 +119,7 @@ export async function summarizeConversation(input: {
   const options: GenerateOptions & { signal: AbortSignal } = {
     provider: input.route.provider,
     model: input.route.model,
+    sessionId: input.sessionId,
     purpose: 'compaction',
     system: [
       'Compress the supplied conversation context for an assistant that will suggest the human user’s next reply.',
@@ -139,6 +144,7 @@ async function collectTextResponse(input: {
   maxChars: number;
   singleLine: boolean;
   diagnostic?: (code: string) => void;
+  sessionId?: SessionId;
 }): Promise<string> {
   const { signal } = input.options;
   signal.throwIfAborted();
