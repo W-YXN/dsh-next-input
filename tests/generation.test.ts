@@ -187,7 +187,7 @@ test('compression failures and ignored cancellation share suggestion error handl
 });
 
 
-test('diagnostics expose only approved failure categories, never provider details', async () => {
+test('diagnostics include normalized failure and fixed categories', async () => {
   const codes: string[] = [];
   const run = async (code: string) => generateSuggestion({
     llm: { async *stream() { yield { type: 'finish' as const, reason: { kind: 'error' as const,
@@ -198,8 +198,10 @@ test('diagnostics expose only approved failure categories, never provider detail
   });
   await assert.rejects(run('INVALID_REQUEST'));
   await assert.rejects(run('private-provider-text'));
-  assert.deepEqual(codes, ['llm-finish-invalid-request', 'llm-invalid-messages', 'llm-invalid-authentication', 'llm-http-4xx', 'llm-finish-other', 'llm-http-4xx']);
-  assert.equal(JSON.stringify(codes).includes('private'), false);
+  assert.deepEqual(codes.filter(code => !code.startsWith('llm-failure ')), ['llm-finish-invalid-request', 'llm-invalid-messages', 'llm-invalid-authentication', 'llm-http-4xx', 'llm-finish-other', 'llm-http-4xx']);
+  const failure = JSON.parse(codes[0].slice('llm-failure '.length));
+  assert.equal(failure.message, 'secret prompt and credentials');
+  assert.equal(failure.status, 400);
 });
 
 
@@ -221,5 +223,5 @@ test('invalid request detail is mapped to fixed categories only', async () => {
       failure: { code: 'INVALID_REQUEST', message: 'max_tokens and thinking invalid, secret=abc' } } };
   } }, route: { provider: 'p', model: 'm' }, transcript: [{ role: 'user', text: 'private' }],
   maxSuggestionChars: 240, signal: new AbortController().signal, diagnostic: code => codes.push(code) }));
-  assert.deepEqual(codes, ['llm-finish-invalid-request', 'llm-invalid-max-tokens', 'llm-invalid-reasoning']);
+  assert.deepEqual(codes.slice(1), ['llm-finish-invalid-request', 'llm-invalid-max-tokens', 'llm-invalid-reasoning']);
 });

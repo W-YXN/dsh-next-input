@@ -168,7 +168,13 @@ async function collectTextResponse(input: {
       } else if (chunk.type === 'finish') {
         if (chunk.reason.kind !== 'stop') {
           const reason = chunk.reason;
-          if (reason.kind === 'error' || reason.kind === 'aborted') { input.diagnostic?.(`llm-finish-${safeFailureCode(reason.failure.code)}`); if (reason.failure.code === 'INVALID_REQUEST') diagnoseInvalidRequest(reason.failure.message, input.diagnostic); if (Number.isInteger(reason.failure.status) && reason.failure.status! >= 100 && reason.failure.status! <= 599) input.diagnostic?.(`llm-http-${Math.floor(reason.failure.status! / 100)}xx`); }
+          if (reason.kind === 'error' || reason.kind === 'aborted') {
+            // The SDK exposes normalized failure facts, not the full HTTP body.
+            // The user requested the failure message; keep it on one bounded line.
+            input.diagnostic?.(`llm-failure ${JSON.stringify({ code: reason.failure.code.slice(0, 128),
+              ...(Number.isInteger(reason.failure.status) ? { status: reason.failure.status } : {}),
+              message: reason.failure.message.slice(0, 8192), truncated: reason.failure.message.length > 8192 })}`);
+            input.diagnostic?.(`llm-finish-${safeFailureCode(reason.failure.code)}`); if (reason.failure.code === 'INVALID_REQUEST') diagnoseInvalidRequest(reason.failure.message, input.diagnostic); if (Number.isInteger(reason.failure.status) && reason.failure.status! >= 100 && reason.failure.status! <= 599) input.diagnostic?.(`llm-http-${Math.floor(reason.failure.status! / 100)}xx`); }
           else input.diagnostic?.(reason.kind === 'max-tokens' ? 'llm-finish-max-tokens' : 'llm-finish-other');
           finish = true;
           throw new Error('Auxiliary generation failed');

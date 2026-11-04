@@ -2,7 +2,7 @@ import { appendFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-/** Fixed event codes only; never log untrusted errors, IDs or conversation data. */
+/** Writes status codes and the user-requested normalized provider failure message locally. */
 export function createDiagnostics(path = join(homedir(), '.dsh', 'next-input-diagnostics.log')) {
   return (code: string) => {
     try {
