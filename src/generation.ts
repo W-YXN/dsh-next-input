@@ -1,6 +1,10 @@
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { GenerateOptions, LlmCallConfig, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm';
 
+// The streaming guard counts UTF-16 code units, including text block replacements.
+// A completed summary may exceed its requested target, but never this bound.
+const MAX_BUFFERED_TEXT_UNITS = 16_384;
+
 const FAILURE_CODES = new Set(['NO_ADAPTER', 'UNKNOWN_MODEL', 'MODEL_UNSUPPORTED', 'CLIENT_UPGRADE_REQUIRED',
   'INVALID_REQUEST', 'UNSUPPORTED_CONTENT', 'UNSUPPORTED_REASONING_EFFORT', 'MALFORMED_RESPONSE',
   'EMPTY_RESPONSE', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT', 'ABORTED', 'MISSING_CREDENTIAL',
@@ -64,7 +68,14 @@ async function auxiliaryControls(input: {
   input.signal.throwIfAborted();
   const efforts = info?.reasoning?.efforts;
   const disabled = efforts?.find(effort => effort.id === 'off') ?? efforts?.find(effort => effort.id === 'none');
-  if (disabled) return { reasoningEffort: disabled.id, maxTokens: textTokens };
+  if (disabled) {
+    // Never override a smaller adapter default. When no default is advertised,
+    // keep the previous conservative ceiling instead of guessing a model limit.
+    const advertised = info?.defaultMaxTokens;
+    const available = typeof advertised === 'number' && Number.isSafeInteger(advertised) && advertised > 0
+      ? advertised : 2_048;
+    return { reasoningEffort: disabled.id, maxTokens: Math.min(textTokens, available) };
+  }
   // A reasoning-only or unclassified adapter keeps its own default effort and
   // output budget, which may include reasoning and provider-specific limits.
   return {};
@@ -115,7 +126,7 @@ export async function summarizeConversation(input: {
 }): Promise<string> {
   input.signal.throwIfAborted();
   if (!input.previousSummary && input.transcript.length === 0) throw new Error('No context to summarize');
-  const controls = await auxiliaryControls(input, Math.min(2_048, Math.max(256, input.maxSummaryChars * 2)));
+  const controls = await auxiliaryControls(input, Math.min(8_192, Math.max(256, input.maxSummaryChars * 2)));
   const options: GenerateOptions & { signal: AbortSignal } = {
     provider: input.route.provider,
     model: input.route.model,
@@ -134,7 +145,8 @@ export async function summarizeConversation(input: {
     ...controls,
     signal: input.signal,
   };
-  return collectTextResponse({ llm: input.llm, options, maxChars: input.maxSummaryChars, singleLine: false, diagnostic: input.diagnostic });
+  return collectTextResponse({ llm: input.llm, options, maxChars: MAX_BUFFERED_TEXT_UNITS,
+    targetChars: input.maxSummaryChars, singleLine: false, diagnostic: input.diagnostic });
 }
 
 /** Share strict stream settlement and prompt cancellation across both auxiliary calls. */
@@ -142,6 +154,7 @@ async function collectTextResponse(input: {
   llm: LlmStreamPort;
   options: GenerateOptions & { signal: AbortSignal };
   maxChars: number;
+  targetChars?: number;
   singleLine: boolean;
   diagnostic?: (code: string) => void;
   sessionId?: SessionId;
@@ -187,7 +200,7 @@ async function collectTextResponse(input: {
         }
         finish = true;
       }
-      if (bufferedChars > 16_384) { input.diagnostic?.('llm-buffer-limit'); throw new Error('Auxiliary output exceeds buffer limit'); }
+      if (bufferedChars > MAX_BUFFERED_TEXT_UNITS) { input.diagnostic?.('llm-buffer-limit'); throw new Error('Auxiliary output exceeds buffer limit'); }
     }
   } catch (error) {
     if (!finish) input.diagnostic?.(`llm-stream-${safeFailureCode(error && typeof error === 'object' && 'code' in error ? error.code : undefined)}`);
@@ -205,6 +218,8 @@ async function collectTextResponse(input: {
   // Controls are never allowed into a textarea placeholder or an accepted draft.
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text)) { input.diagnostic?.('llm-output-control'); throw new Error('Invalid auxiliary text'); }
   const normalized = input.singleLine ? text.replace(/\s+/gu, ' ').trim() : text.replace(/\r\n?/gu, '\n').trim();
-  if (!normalized || [...normalized].length > input.maxChars) { input.diagnostic?.(!normalized ? 'llm-output-empty' : 'llm-output-too-long'); throw new Error('Invalid auxiliary output length'); }
+  const length = [...normalized].length;
+  if (!normalized || length > input.maxChars) { input.diagnostic?.(!normalized ? 'llm-output-empty' : 'llm-output-too-long'); throw new Error('Invalid auxiliary output length'); }
+  if (input.targetChars !== undefined && length > input.targetChars) input.diagnostic?.('llm-summary-over-target');
   return normalized;
 }

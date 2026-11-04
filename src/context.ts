@@ -5,8 +5,8 @@ import type { CompactionCheckpointSource } from '@deepseek-ai/dsh-compaction/che
 import { summarizeConversation, type LlmStreamPort, type TranscriptLine } from './generation.js';
 
 const CONTEXT_CHARS = 12_000;
-const SUMMARY_CHARS = 2_000;
-const RECENT_CHARS = CONTEXT_CHARS - SUMMARY_CHARS;
+const SUMMARY_CHARS = 8_000;
+const RECENT_CHARS = 10_000;
 const RECENT_MESSAGES = 8;
 const SHORT_MESSAGES = 16;
 const SUMMARY_INPUT_CHARS = 24_000;

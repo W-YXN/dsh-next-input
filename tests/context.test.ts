@@ -201,7 +201,7 @@ test('giant Unicode messages are split without losing characters and keep output
   const summarizedInput = f.calls.flatMap(call => call.payload.conversation).map(line => line.text).join('');
   assert.equal(summarizedInput + result.recent[0].text, text);
   assert.equal(size(result.recent[0].text), 10_000);
-  assert.ok(size(result.summary ?? '') + result.recent.reduce((sum, line) => sum + size(line.text), 0) <= 12_000);
+  assert.ok(size(result.summary ?? '') + result.recent.reduce((sum, line) => sum + size(line.text), 0) <= 18_000);
   assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(JSON.stringify(result)));
 });
 
@@ -212,13 +212,30 @@ test('oversized checkpoints are reduced instead of silently truncating their con
     message('large-checkpoint', checkpoint, 'user', 'compact-checkpoint'), message('current', 'What next?'),
   ]));
   assert.equal(f.calls.flatMap(call => call.payload.conversation).map(line => line.text).join(''), checkpoint);
-  assert.ok(size(result.summary ?? '') <= 2_000);
+  assert.ok(size(result.summary ?? '') <= 8_000);
   assert.deepEqual(result.recent, [{ role: 'user', text: 'What next?' }]);
 });
 
-test('overlong summarizer responses fail and remain uncached', async () => {
-  const f = fixture((_payload, index) => index === 1 ? 'X'.repeat(2_001) : 'Valid summary');
-  await assert.rejects(f.preparer.prepare(f.input(history(20))));
+test('completed summaries above the target retain all text and can be cached', async () => {
+  const summary = 'First constraint. ' + '😀'.repeat(8_001) + ' Last unresolved question.';
+  const f = fixture(() => summary);
+  const codes: string[] = [];
+  const input = { ...f.input(history(20)), diagnostic: (code: string) => codes.push(code) };
+  const result = await f.preparer.prepare(input);
+  assert.equal(result.summary, summary);
+  assert.match(f.calls[0].options.system!, /8000 characters/u);
+  assert.equal(result.recent.length, 8);
+  assert.ok(size(result.summary!) + result.recent.reduce((sum, line) => sum + size(line.text), 0) <= 26_384);
+  assert.deepEqual(codes, ['llm-summary-over-target']);
+  assert.deepEqual(await f.preparer.prepare(input), result);
+  assert.equal(f.calls.length, 1);
+});
+
+test('summary output exceeding the streaming guard fails and is not cached', async () => {
+  const f = fixture((_payload, index) => index === 1 ? 'X'.repeat(16_385) : 'Valid summary');
+  const codes: string[] = [];
+  await assert.rejects(f.preparer.prepare({ ...f.input(history(20)), diagnostic: code => codes.push(code) }));
+  assert.deepEqual(codes, ['llm-buffer-limit', 'llm-stream-other']);
   const result = await f.preparer.prepare(f.input(history(20)));
   assert.equal(result.summary, 'Valid summary');
   assert.equal(f.calls[1].payload.previousSummary, null);

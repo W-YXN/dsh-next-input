@@ -168,6 +168,20 @@ test('long history is summarized before suggesting and unchanged context reuses 
   assert.equal(fixture.calls.filter(call => call.purpose === 'compaction').length, 2);
 });
 
+test('a completed over-target summary reaches suggestion generation without losing its tail', async () => {
+  const summary = '初始约束：保留 API。' + '内容'.repeat(4_100) + '最新待办：检查测试。';
+  const fixture = setup(async function* (options) {
+    yield { type: 'text-delta', index: 0, text: options.purpose === 'compaction' ? summary : '请继续验证测试。' };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  });
+  fixture.agent.session.deriveMessages = () => longHistory();
+  const result = await fixture.host.suggest(request, signal());
+  assert.equal(result.ok && result.value.suggestion, '请继续验证测试。');
+  assert.equal(fixture.calls.length, 2);
+  const framed = fixture.calls[1].messages[0].content[0] as { text: string };
+  assert.equal(JSON.parse(framed.text).summary, summary);
+});
+
 test('a suggestion retry reuses a successful compression and never appends auxiliary messages', async () => {
   let failSuggestion = true;
   const fixture = setup(async function* (options) {

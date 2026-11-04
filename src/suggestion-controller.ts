@@ -83,7 +83,7 @@ export class SuggestionController {
   ) {
     this.maxRetries = integerOrDefault(options.maxRetries, 3, 0);
     this.retryDelayMs = integerOrDefault(options.retryDelayMs, 250, 0);
-    this.timeoutMs = integerOrDefault(options.timeoutMs, 15_000, 1);
+    this.timeoutMs = integerOrDefault(options.timeoutMs, 45_000, 1);
     this.now = options.now ?? Date.now;
     this.onAttemptFailure = options.onAttemptFailure;
   }

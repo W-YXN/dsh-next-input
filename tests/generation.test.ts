@@ -58,6 +58,17 @@ test('reasoning-only and unknown models retain their default effort and output b
   }
 });
 
+test('larger summaries use the advertised output budget without exceeding smaller or unknown defaults', async () => {
+  for (const [advertised, expected] of [[30_000, 8_192], [4_096, 4_096], [undefined, 2_048]] as const) {
+    const { llm, calls } = fixture([{ type: 'text-delta', index: 0, text: '保留用户约束。' },
+      { type: 'finish', reason: { kind: 'stop' } }]);
+    llm.resolveModelInfo = async () => ({ ...modelInfo(['off']), defaultMaxTokens: advertised });
+    await summarizeConversation({ ...args(llm), previousSummary: null, maxSummaryChars: 8_000 });
+    assert.equal(calls[0].maxTokens, expected);
+    assert.equal(calls[0].reasoningEffort, 'off');
+  }
+});
+
 test('metadata failures and canceled metadata lookup never dispatch an auxiliary stream', async () => {
   const failed = fixture([{ type: 'finish', reason: { kind: 'stop' } }]);
   failed.llm.resolveModelInfo = async () => { throw new Error('metadata lookup failed'); };
@@ -105,6 +116,20 @@ test('interleaved reasoning is ignored and final text blocks replace accumulated
     { type: 'text-delta', index: 2, text: 'later' }, { type: 'text-delta', index: 1, text: 'first' },
     { type: 'block-end', index: 1, block: { type: 'text', text: 'final first ' } }, { type: 'finish', reason: { kind: 'stop' } }]);
   assert.equal(await generateSuggestion(args(llm)), 'final first later');
+});
+
+test('summary accepts the complete buffer boundary but still rejects incomplete finishes', async () => {
+  const summary = '😀'.repeat(8_192);
+  const diagnostics: string[] = [];
+  const completed = fixture([{ type: 'reasoning-delta', index: 0, text: 'private'.repeat(8_000) },
+    { type: 'text-delta', index: 1, text: summary }, { type: 'finish', reason: { kind: 'stop' } }]);
+  assert.equal(await summarizeConversation({ ...args(completed.llm), previousSummary: null, maxSummaryChars: 2_000,
+    diagnostic: code => diagnostics.push(code) }), summary);
+  assert.deepEqual(diagnostics, ['llm-summary-over-target']);
+
+  const incomplete = fixture([{ type: 'text-delta', index: 0, text: 'X'.repeat(2_001) },
+    { type: 'finish', reason: { kind: 'max-tokens' } }]);
+  await assert.rejects(summarizeConversation({ ...args(incomplete.llm), previousSummary: null, maxSummaryChars: 2_000 }));
 });
 
 test('errors, unfinished/overlong/empty/control outputs never become suggestions', async () => {

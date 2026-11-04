@@ -1,6 +1,6 @@
 {
   "name": "dsh-next-input",
-  "version": "0.2.8",
+  "version": "0.2.9-staging.1",
   "description": "Suggest the next user reply in DeepSeek Harness and accept it with Tab.",
   "repository": {
     "type": "git",

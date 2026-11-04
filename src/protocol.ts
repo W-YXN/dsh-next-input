@@ -17,7 +17,7 @@ export interface NextInputConfig {
 export const DEFAULT_CONFIG: Readonly<NextInputConfig> = Object.freeze({
   enabled: true,
   maxRetries: 3,
-  timeoutMs: 15_000,
+  timeoutMs: 45_000,
   maxSuggestionChars: 240,
 });
 
