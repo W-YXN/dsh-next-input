@@ -198,6 +198,28 @@ test('diagnostics expose only approved failure categories, never provider detail
   });
   await assert.rejects(run('INVALID_REQUEST'));
   await assert.rejects(run('private-provider-text'));
-  assert.deepEqual(codes, ['llm-finish-invalid-request', 'llm-http-4xx', 'llm-finish-other', 'llm-http-4xx']);
+  assert.deepEqual(codes, ['llm-finish-invalid-request', 'llm-invalid-messages', 'llm-invalid-authentication', 'llm-http-4xx', 'llm-finish-other', 'llm-http-4xx']);
   assert.equal(JSON.stringify(codes).includes('private'), false);
+});
+
+
+test('early failures record a diagnostic without logging private errors', async () => {
+  const diagnostics: string[] = [];
+  const common = { route: { provider: 'p', model: 'm' }, maxSuggestionChars: 240,
+    signal: new AbortController().signal, diagnostic: (code: string) => diagnostics.push(code) };
+  await assert.rejects(generateSuggestion({ ...common, transcript: [], llm: { stream() { throw new Error('private'); } } }));
+  await assert.rejects(generateSuggestion({ ...common, transcript: [{ role: 'user', text: 'text' }],
+    llm: { stream() { throw new Error('private'); } } }));
+  assert.deepEqual(diagnostics, ['llm-no-context', 'llm-start-other']);
+});
+
+
+test('invalid request detail is mapped to fixed categories only', async () => {
+  const codes: string[] = [];
+  await assert.rejects(generateSuggestion({ llm: { async *stream() {
+    yield { type: 'finish' as const, reason: { kind: 'error' as const,
+      failure: { code: 'INVALID_REQUEST', message: 'max_tokens and thinking invalid, secret=abc' } } };
+  } }, route: { provider: 'p', model: 'm' }, transcript: [{ role: 'user', text: 'private' }],
+  maxSuggestionChars: 240, signal: new AbortController().signal, diagnostic: code => codes.push(code) }));
+  assert.deepEqual(codes, ['llm-finish-invalid-request', 'llm-invalid-max-tokens', 'llm-invalid-reasoning']);
 });

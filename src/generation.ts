@@ -10,6 +10,21 @@ function safeFailureCode(value: unknown): string {
   return FAILURE_CODES.has(code) ? code.toLowerCase().replaceAll('_', '-') : 'other';
 }
 
+/** Reduce provider text to fixed parameter categories; never persist the text itself. */
+function diagnoseInvalidRequest(message: unknown, report?: (code: string) => void): void {
+  if (typeof message !== 'string' || !report) return;
+  const categories: Array<[string, RegExp]> = [
+    ['max-tokens', /max[_ -]?tokens|output[_ -]?tokens|token[_ -]?limit/i],
+    ['reasoning', /reasoning|thinking|effort/i],
+    ['model', /\bmodel\b/i], ['session', /session/i],
+    ['messages', /\bmessages?\b|content|prompt/i], ['tools', /\btools?\b/i],
+    ['authentication', /auth|credential|permission/i],
+  ];
+  let found = false;
+  for (const [name, pattern] of categories) if (pattern.test(message)) { report(`llm-invalid-${name}`); found = true; }
+  if (!found) report('llm-invalid-unclassified');
+}
+
 export interface TranscriptLine { role: 'user' | 'assistant'; text: string }
 export interface LlmStreamPort {
   stream(options: GenerateOptions): AsyncIterable<StreamChunk>;
@@ -65,7 +80,7 @@ export async function generateSuggestion(input: {
   diagnostic?: (code: string) => void;
 }): Promise<string> {
   input.signal.throwIfAborted();
-  if (input.transcript.length === 0 && !input.summary?.trim()) throw new Error('No conversation text');
+  if (input.transcript.length === 0 && !input.summary?.trim()) { input.diagnostic?.('llm-no-context'); throw new Error('No conversation text'); }
   const controls = await auxiliaryControls(input, Math.min(512, Math.max(64, input.maxSuggestionChars * 2)));
   const options: GenerateOptions & { signal: AbortSignal } = {
     provider: input.route.provider,
@@ -130,7 +145,12 @@ async function collectTextResponse(input: {
   const blocks = new Map<number, string>();
   let finish = false;
   let bufferedChars = 0;
-  const iterator = input.llm.stream(input.options)[Symbol.asyncIterator]();
+  let iterator: AsyncIterator<StreamChunk>;
+  try { iterator = input.llm.stream(input.options)[Symbol.asyncIterator](); }
+  catch (error) {
+    input.diagnostic?.(`llm-start-${safeFailureCode(error && typeof error === 'object' && 'code' in error ? error.code : undefined)}`);
+    throw error;
+  }
   let exhausted = false;
   try {
     while (true) {
@@ -138,7 +158,7 @@ async function collectTextResponse(input: {
       signal.throwIfAborted();
       if (next.done) { exhausted = true; break; }
       const chunk = next.value;
-      if (finish) throw new Error('Unexpected chunk after finish');
+      if (finish) { input.diagnostic?.('llm-chunk-after-finish'); throw new Error('Unexpected chunk after finish'); }
       if (chunk.type === 'text-delta') {
         blocks.set(chunk.index, (blocks.get(chunk.index) ?? '') + chunk.text);
         bufferedChars += chunk.text.length;
@@ -148,7 +168,7 @@ async function collectTextResponse(input: {
       } else if (chunk.type === 'finish') {
         if (chunk.reason.kind !== 'stop') {
           const reason = chunk.reason;
-          if (reason.kind === 'error' || reason.kind === 'aborted') { input.diagnostic?.(`llm-finish-${safeFailureCode(reason.failure.code)}`); if (Number.isInteger(reason.failure.status) && reason.failure.status! >= 100 && reason.failure.status! <= 599) input.diagnostic?.(`llm-http-${Math.floor(reason.failure.status! / 100)}xx`); }
+          if (reason.kind === 'error' || reason.kind === 'aborted') { input.diagnostic?.(`llm-finish-${safeFailureCode(reason.failure.code)}`); if (reason.failure.code === 'INVALID_REQUEST') diagnoseInvalidRequest(reason.failure.message, input.diagnostic); if (Number.isInteger(reason.failure.status) && reason.failure.status! >= 100 && reason.failure.status! <= 599) input.diagnostic?.(`llm-http-${Math.floor(reason.failure.status! / 100)}xx`); }
           else input.diagnostic?.(reason.kind === 'max-tokens' ? 'llm-finish-max-tokens' : 'llm-finish-other');
           finish = true;
           throw new Error('Auxiliary generation failed');
