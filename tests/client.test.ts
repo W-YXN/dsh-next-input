@@ -79,7 +79,7 @@ async function harness() {
     conversation: { input: { for: (ctx: AnyRecord) => ({ state: ctx.input }) } },
     uiSession: { sessionStatus: status },
     connection: { rpc: { call: (_channel: string, _endpoint: string, payload: AnyRecord, signal: AbortSignal) =>
-      new Promise((resolve) => requests.push({ payload, signal, finish: (suggestion) => resolve({
+      _endpoint === 'next-input/diagnostic' ? Promise.resolve({ ok: true, value: null }) : new Promise((resolve) => requests.push({ payload, signal, finish: (suggestion) => resolve({
         ok: true, value: { ...payload, suggestion, generatedAt: Date.now() },
       }) })) } },
   });
@@ -110,7 +110,7 @@ async function harness() {
       sessionId: id, inputActions: binding.actions,
       useInput: useSource(binding.ctx.input), useSession: useSource(binding.session), useSessionStatus: useSource(status),
       useRound: useSource(face.hooks.round), useConfig: useSource(config),
-      fetchSuggestion: face.fetchSuggestion, isCurrentRound: face.isCurrentRound,
+      fetchSuggestion: face.fetchSuggestion, diagnostic: face.diagnostic, isCurrentRound: face.isCurrentRound,
       hasOptedOut: face.hasOptedOut, optOut: face.optOut,
     };
     return React.createElement('div', { 'data-composer-card': true },

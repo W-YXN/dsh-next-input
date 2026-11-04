@@ -35,6 +35,7 @@ export interface SuggestionControllerOptions {
   retryDelayMs?: number;
   /** Timeout for each attempt, including a provider that ignores cancellation. */
   timeoutMs?: number;
+  onAttemptFailure?(kind: 'timeout' | 'failed'): void;
   /** Clock injection is useful for testing; ordering always uses requestId. */
   now?: () => number;
 }
@@ -74,6 +75,7 @@ export class SuggestionController {
   private readonly retryDelayMs: number;
   private readonly timeoutMs: number;
   private readonly now: () => number;
+  private readonly onAttemptFailure?: (kind: 'timeout' | 'failed') => void;
 
   constructor(
     private readonly fetchSuggestion: FetchSuggestion,
@@ -83,6 +85,7 @@ export class SuggestionController {
     this.retryDelayMs = integerOrDefault(options.retryDelayMs, 250, 0);
     this.timeoutMs = integerOrDefault(options.timeoutMs, 15_000, 1);
     this.now = options.now ?? Date.now;
+    this.onAttemptFailure = options.onAttemptFailure;
   }
 
   /** Arrow functions can be passed directly to useSyncExternalStore. */
@@ -203,8 +206,9 @@ export class SuggestionController {
             generatedAt: this.now(),
           });
           return;
-        } catch {
+        } catch (error) {
           if (!this.isCurrent(request)) return;
+          try { this.onAttemptFailure?.(error === TIMED_OUT ? 'timeout' : 'failed'); } catch { /* diagnostics cannot break retry */ }
           if (attempt === this.maxRetries) {
             this.pending = undefined;
             this.publish(EMPTY_SNAPSHOT);

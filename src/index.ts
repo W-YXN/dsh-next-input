@@ -1,3 +1,4 @@
+import { createDiagnostics } from './diagnostics.js';
 import type { Context, Volatile } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import { clientRequestSchema } from '@deepseek-ai/dsh-client-connection';
@@ -7,7 +8,7 @@ import type {} from '@deepseek-ai/cordis-plugin-loader';
 import z from '@deepseek-ai/schemastery';
 import { generateSuggestion, type LlmStreamPort } from './generation.js';
 import { createContextPreparer } from './context.js';
-import { DEFAULT_CONFIG, RPC_ENDPOINT, type NextInputConfig, type SuggestionRequest, type SuggestionResponse } from './protocol.js';
+import { CLIENT_DIAGNOSTICS, DIAGNOSTIC_ENDPOINT, DEFAULT_CONFIG, RPC_ENDPOINT, type NextInputConfig, type SuggestionRequest, type SuggestionResponse } from './protocol.js';
 
 export const name = 'next-input';
 export const inject = ['agents', 'llm', 'connection'];
@@ -56,7 +57,7 @@ function failure(): ConnectionRpcResult<SuggestionResponse> {
 }
 
 /** Separate domain state from the Connection envelope and Cordis effect lifecycle. */
-export function createSuggestionHost(ports: HostPorts, config: () => NextInputConfig) {
+export function createSuggestionHost(ports: HostPorts, config: () => NextInputConfig, diagnostic: (code: string) => void = () => {}) {
   const active = new Set<ActiveSuggestion>();
   let closed = false;
   let revision = 0;
@@ -75,9 +76,10 @@ export function createSuggestionHost(ports: HostPorts, config: () => NextInputCo
   return {
     async suggest(value: unknown, signal: AbortSignal): Promise<ConnectionRpcResult<SuggestionResponse>> {
       const request = parseSuggestionRequest(value);
-      if (!request) return failure();
+      if (!request) { diagnostic('host-invalid-request'); return failure(); }
       const agent = eligible(request);
-      if (!agent || signal.aborted) return nullResult(request);
+      if (!agent || signal.aborted) { diagnostic('host-ineligible'); return nullResult(request); }
+      diagnostic('host-request-start');
       const policy = { ...config() };
       const capturedRevision = revision;
       const abort = new AbortController();
@@ -85,18 +87,23 @@ export function createSuggestionHost(ports: HostPorts, config: () => NextInputCo
       const combined = AbortSignal.any([signal, abort.signal]);
       const timeout = setTimeout(() => abort.abort('timeout'), policy.timeoutMs);
       active.add(operation);
+      let stage = 'route';
       try {
         const route = agent.session.requestHeader()?.config;
-        if (!route?.provider || !route.model) return nullResult(request);
+        if (!route?.provider || !route.model) { diagnostic('host-route-missing'); return nullResult(request); }
         let context = contexts.get(agent);
         if (!context) { context = createContextPreparer(); contexts.set(agent, context); }
+        stage = 'context';
         const prepared = await context.prepare({ llm: ports.llm, route, messages: agent.session.deriveMessages(), signal: combined });
         if (combined.aborted || revision !== capturedRevision || !eligible(request, agent)) return nullResult(request);
+        stage = 'generation';
         const suggestion = await generateSuggestion({ llm: ports.llm, route,
           summary: prepared.summary, transcript: prepared.recent, maxSuggestionChars: policy.maxSuggestionChars, signal: combined });
         if (combined.aborted || revision !== capturedRevision || !eligible(request, agent)) return nullResult(request);
+        diagnostic('host-success');
         return { ok: true, value: { ...request, suggestion, generatedAt: Date.now() } };
       } catch {
+        diagnostic(abort.signal.reason === 'timeout' ? `host-${stage}-timeout` : signal.aborted ? `host-${stage}-cancelled` : `host-${stage}-failed`);
         // Invalidated generations are terminal; only an unchanged attempt may be retried.
         if (signal.aborted || (abort.signal.aborted && abort.signal.reason !== 'timeout') || revision !== capturedRevision || !eligible(request, agent)) return nullResult(request);
         return failure();
@@ -126,13 +133,30 @@ export function createSuggestionHost(ports: HostPorts, config: () => NextInputCo
 export function apply(ctx: Context, refs: Config): void {
   const config = (): NextInputConfig => ({ enabled: refs.enabled.get(), maxRetries: refs.maxRetries.get(),
     timeoutMs: refs.timeoutMs.get(), maxSuggestionChars: refs.maxSuggestionChars.get() });
-  const host = createSuggestionHost({ agents: ctx.agents, llm: ctx.llm }, config);
+  const diagnostic = createDiagnostics();
+  diagnostic('host-loaded');
+  const host = createSuggestionHost({ agents: ctx.agents, llm: ctx.llm }, config, diagnostic);
   ctx.effect(() => () => host.dispose());
   ctx.on('agent/status', ({ agent, status }) => { if (status === 'running') host.invalidate(agent); });
   ctx.on('agent/inbox/inserted', ({ agent }) => host.invalidate(agent));
   ctx.on('agent/disposed', ({ agent }) => host.forget(agent));
   // Config snapshots have committed before this owner-scoped Loader notification.
   ctx.on('loader/volatile-update', () => host.invalidate());
+  ctx.connection.fetch.register({
+    path: `/api/${DIAGNOSTIC_ENDPOINT}`, methods: ['POST'], requestBody: 'buffered',
+    async fetch(request) {
+      try {
+        if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') return new Response(null, { status: 415 });
+        const parsed = clientRequestSchema.safeParse(await request.json());
+        if (!parsed.success || parsed.data.method !== DIAGNOSTIC_ENDPOINT) return new Response(null, { status: 400 });
+        const payload = parsed.data.payload;
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length !== 1
+          || !('code' in payload) || typeof payload.code !== 'string' || !CLIENT_DIAGNOSTICS.includes(payload.code as typeof CLIENT_DIAGNOSTICS[number])) return new Response(null, { status: 400 });
+        diagnostic(payload.code);
+        return Response.json({ type: 'server-response', rpcId: parsed.data.rpcId, result: { ok: true, value: null } });
+      } catch { return new Response(null, { status: 400 }); }
+    },
+  });
   // Gateway owns the sole /api RPC interceptor. An exact Connection Fetch route
   // takes precedence and preserves the public RPC envelope on every carrier.
   ctx.connection.fetch.register({

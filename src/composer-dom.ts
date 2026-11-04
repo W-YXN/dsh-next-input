@@ -4,6 +4,7 @@
  * event surface. All selectors remain inside the slot's own composer card.
  */
 export interface ComposerDomOptions {
+  diagnostic?(code: 'dom-card-missing' | 'dom-unavailable' | 'dom-painted'): void;
   canAccept(): boolean;
   insertSuggestion(text: string): boolean;
   onManualInput(): void;
@@ -24,7 +25,7 @@ export function isCompletionTab(event: KeyboardEvent): boolean {
 
 export function bindComposerDom(marker: HTMLElement, options: ComposerDomOptions): ComposerDomBinding {
   const card = marker.closest<HTMLElement>('[data-composer-card]');
-  if (!card) return { setSuggestion() {}, dispose() {} };
+  if (!card) { options.diagnostic?.('dom-card-missing'); return { setSuggestion() {}, dispose() {} }; }
   const MutationObserverType = card.ownerDocument.defaultView?.MutationObserver;
   let suggestion: string | null = null;
   let disposed = false;
@@ -36,6 +37,10 @@ export function bindComposerDom(marker: HTMLElement, options: ComposerDomOptions
   let defaultText = '';
   let defaultAttribute: string | null = null;
   let defaultLabel: string | null = null;
+  let lastDiagnostic = '';
+  const report = (code: 'dom-unavailable' | 'dom-painted') => {
+    if (lastDiagnostic !== code) { lastDiagnostic = code; options.diagnostic?.(code); }
+  };
 
   const editorOf = () => card.querySelector<HTMLElement>('[data-composer-input]');
   const textNodeOf = (element: HTMLElement | null): ChildNode | null =>
@@ -72,7 +77,7 @@ export function bindComposerDom(marker: HTMLElement, options: ComposerDomOptions
     const canShow = suggestion !== null && editor !== null && placeholder !== null && textNode !== null
       && editor.getAttribute('contenteditable') === 'true' && isEmpty(editor)
       && !composing && !editor.hasAttribute('data-composer-composing') && options.canAccept();
-    if (!canShow) { restore(); return; }
+    if (!canShow) { if (suggestion !== null) report('dom-unavailable'); restore(); return; }
     if (paintedEditor !== editor || paintedPlaceholder !== placeholder) restore();
     // React may replace the default copy while a suggestion is visible. Capture
     // its latest value, so cleanup never puts an earlier mode's copy back.
@@ -81,6 +86,7 @@ export function bindComposerDom(marker: HTMLElement, options: ComposerDomOptions
     if (editor.getAttribute('aria-label') !== paintedText) defaultLabel = editor.getAttribute('aria-label');
     paintedEditor = editor;
     paintedPlaceholder = placeholder;
+    if (paintedText !== suggestion) report('dom-painted');
     paintedText = suggestion;
     if (textNode.nodeValue !== suggestion) textNode.nodeValue = suggestion;
     if (editor.getAttribute('data-placeholder') !== suggestion) editor.setAttribute('data-placeholder', suggestion!);

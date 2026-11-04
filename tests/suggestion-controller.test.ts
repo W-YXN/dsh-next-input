@@ -249,3 +249,16 @@ test("empty provider output is discarded silently without retrying", async () =>
     assert.deepEqual(controller.getSnapshot(), { suggestion: null });
   } finally { controller.dispose(); }
 });
+
+
+test("reports timeouts without exposing provider errors", async () => {
+  const failures: string[] = [];
+  const controller = new SuggestionController(() => new Promise(() => {}), {
+    timeoutMs: 5, maxRetries: 0, onAttemptFailure: kind => failures.push(kind),
+  });
+  try {
+    controller.update(base);
+    await eventually(() => failures.length === 1);
+    assert.deepEqual(failures, ['timeout']);
+  } finally { controller.dispose(); }
+});

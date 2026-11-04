@@ -260,3 +260,33 @@ test('native Cordis registration removes the route and aborts hanging generation
     await ctx.fiber.dispose();
   }
 });
+
+
+test('diagnostics distinguish failure stages without exposing provider errors', async () => {
+  const fixture = setup(async function* () { throw new Error('secret-provider-response'); });
+  const codes: string[] = [];
+  const host = createSuggestionHost(fixture.ports, () => fixture.policy, code => codes.push(code));
+  assert.equal((await host.suggest(request, signal())).ok, false);
+  assert.deepEqual(codes, ['host-request-start', 'host-generation-failed']);
+  assert.equal(JSON.stringify(codes).includes('secret'), false);
+  fixture.policy.timeoutMs = 5;
+  fixture.ports.llm.stream = () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) });
+  await host.suggest(request, signal());
+  assert.ok(codes.includes('host-generation-timeout'));
+});
+
+test('client diagnostics accept only fixed codes and reject extra fields', async () => {
+  const fixture = setup();
+  const routes = new Map<string, ConnectionFetchRoute>();
+  const fake = { ...fixture.ports, effect: () => {}, on: () => {},
+    connection: { fetch: { register: (route: ConnectionFetchRoute) => routes.set(route.path, route) } } };
+  apply(fake as unknown as Context, Config({}));
+  const route = routes.get('/api/next-input/diagnostic')!;
+  const send = (payload: unknown) => route.fetch(new Request('http://localhost/api/next-input/diagnostic', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'client-request', rpcId: 'test', method: 'next-input/diagnostic', payload }),
+  }));
+  assert.equal((await send({ code: 'client-mounted' })).status, 200);
+  assert.equal((await send({ code: 'client-mounted', text: 'private' })).status, 400);
+  assert.equal((await send({ code: 'private' })).status, 400);
+});

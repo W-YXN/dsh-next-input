@@ -1,6 +1,9 @@
 /** Shared, JSON-only contract. No Host runtime imports in the browser. */
 export const CONFIG_NS = 'next-input';
 export const RPC_ENDPOINT = 'next-input/suggest';
+export const DIAGNOSTIC_ENDPOINT = 'next-input/diagnostic';
+export const CLIENT_DIAGNOSTICS = ['client-mounted', 'config-pending', 'disabled', 'no-round', 'busy', 'draft-present', 'round-suppressed', 'eligible', 'client-guard-rejected', 'request-start', 'attempt-timeout', 'attempt-failed', 'request-error', 'request-empty', 'request-success', 'dom-card-missing', 'dom-unavailable', 'dom-painted'] as const;
+export type ClientDiagnostic = typeof CLIENT_DIAGNOSTICS[number];
 
 export interface NextInputConfig {
   enabled: boolean;

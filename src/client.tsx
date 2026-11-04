@@ -18,8 +18,8 @@ import type {} from '@deepseek-ai/dsh-client-connection/client';
 import { bindComposerDom } from './composer-dom.js';
 import { SuggestionController } from './suggestion-controller.js';
 import type { FetchSuggestion, SuggestionContext } from './suggestion-controller.js';
-import { CONFIG_NS, DEFAULT_CONFIG, RPC_ENDPOINT } from './protocol.js';
-import type { NextInputConfig, SuggestionResponse } from './protocol.js';
+import { CONFIG_NS, DEFAULT_CONFIG, RPC_ENDPOINT, DIAGNOSTIC_ENDPOINT } from './protocol.js';
+import type { ClientDiagnostic, NextInputConfig, SuggestionResponse } from './protocol.js';
 
 const PACKAGE_NAME = 'dsh-next-input';
 const LOCALE_NS = 'nextInput';
@@ -80,6 +80,7 @@ function roundSource(source: SessionEventSource): Observable<string> {
 interface OverlayFace {
   hooks: { round: Observable<string>; config: ConfigForm<NextInputConfig> };
   fetchSuggestion: FetchSuggestion;
+  diagnostic(code: ClientDiagnostic): void;
   isCurrentRound(roundId: string): boolean;
   hasOptedOut(roundId: string): boolean;
   optOut(roundId?: string): void;
@@ -96,6 +97,7 @@ function SuggestionOverlay(props: OverlayProps) {
   const enabled = config.status === 'ready' && settings.enabled;
   const controller = React.useMemo(() => new SuggestionController(props.fetchSuggestion, {
     maxRetries: settings.maxRetries, timeoutMs: settings.timeoutMs,
+    onAttemptFailure: kind => props.diagnostic(kind === 'timeout' ? 'attempt-timeout' : 'attempt-failed'),
   }), [props.fetchSuggestion, props.sessionId, settings.maxRetries, settings.timeoutMs, settings.maxSuggestionChars]);
   const snapshot = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const marker = React.useRef<HTMLSpanElement>(null);
@@ -107,6 +109,10 @@ function SuggestionOverlay(props: OverlayProps) {
     && session.subagent?.parentAvailable !== false;
   const live = React.useRef({ input, idle, enabled, roundId, draftEmpty });
   live.current = { input, idle, enabled, roundId, draftEmpty };
+  const diagnosticState: ClientDiagnostic = config.status !== 'ready' ? 'config-pending'
+    : !settings.enabled ? 'disabled' : !roundId ? 'no-round' : !idle ? 'busy'
+    : !draftEmpty ? 'draft-present' : props.hasOptedOut(roundId) ? 'round-suppressed' : 'eligible';
+  React.useEffect(() => { props.diagnostic(diagnosticState); }, [props.diagnostic, diagnosticState]);
   const text = draftEmpty && !props.hasOptedOut(roundId) ? '' : input.draft || '\u0000';
   const context = React.useRef<SuggestionContext>({
     sessionId: props.sessionId, roundId, idle: idle && roundId !== '', enabled,
@@ -128,6 +134,7 @@ function SuggestionOverlay(props: OverlayProps) {
     context.current = { ...context.current, composing: false };
     controller.update(context.current);
     const binding = bindComposerDom(marker.current, {
+      diagnostic: props.diagnostic,
       canAccept: () => live.current.idle && live.current.enabled && live.current.roundId !== ''
         && live.current.draftEmpty && !composing.current && props.isCurrentRound(live.current.roundId),
       insertSuggestion: (text) => {
@@ -276,6 +283,13 @@ export function apply(ctx: ClientContext) {
     inject: () => ({ hooks: { card }, ...forms.actions() }),
   }, SettingsCard));
 
+  const diagnostic = (code: ClientDiagnostic) => {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 3000);
+    void Promise.resolve().then(() => ctx.connection.rpc.call('/api', DIAGNOSTIC_ENDPOINT, { code }, abort.signal))
+      .catch(() => {}).finally(() => clearTimeout(timer));
+  };
+  diagnostic('client-mounted');
   const sources = new WeakMap<SessionEventSource, Observable<string>>();
   const isCurrentRound = (sessionId: string, roundId: string): boolean => {
     try {
@@ -297,18 +311,20 @@ export function apply(ctx: ClientContext) {
     }
   };
   const fetchSuggestion: FetchSuggestion = async (request, signal) => {
-    if (!isCurrentRound(request.sessionId, request.roundId)) return null;
+    if (!isCurrentRound(request.sessionId, request.roundId)) { diagnostic('client-guard-rejected'); return null; }
+    diagnostic('request-start');
     const { sessionId, roundId, requestId, requestedAt } = request;
     const result = await ctx.connection.rpc.call('/api', RPC_ENDPOINT, {
       sessionId, roundId, requestId, requestedAt,
     }, signal);
-    if (!result.ok) throw new Error('Suggestion unavailable');
+    if (!result.ok) { diagnostic('request-error'); throw new Error('Suggestion unavailable'); }
     const value = result.value as SuggestionResponse | undefined;
     if (!value || value.sessionId !== request.sessionId || value.roundId !== request.roundId
       || value.requestId !== request.requestId || value.requestedAt !== request.requestedAt
       || !Number.isFinite(value.generatedAt) || value.suggestion !== null && typeof value.suggestion !== 'string') {
       throw new Error('Invalid suggestion response');
     }
+    diagnostic(value.suggestion ? 'request-success' : 'request-empty');
     return isCurrentRound(request.sessionId, request.roundId) ? value.suggestion : null;
   };
   ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({
@@ -322,7 +338,7 @@ export function apply(ctx: ClientContext) {
         if (!cached) sources.set(eventSource, source);
       }
       return {
-        hooks: { round: source, config: form }, fetchSuggestion,
+        hooks: { round: source, config: form }, fetchSuggestion, diagnostic,
         isCurrentRound: (roundId: string) => isCurrentRound(sessionId, roundId),
         hasOptedOut: (roundId: string) => hasOptedOut(sessionId, roundId),
         optOut: (roundId?: string) => optOut(sessionId, roundId),
