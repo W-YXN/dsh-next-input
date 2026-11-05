@@ -3,6 +3,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { Message } from '@deepseek-ai/dsh-llm';
 import type { CompactionCheckpointSource } from '@deepseek-ai/dsh-compaction/checkpoint';
 import { summarizeConversation, type LlmStreamPort, type TranscriptLine } from './generation.js';
+import type { SummaryCachePayload, SummaryCacheStore } from './summary-cache.js';
 
 const CONTEXT_CHARS = 12_000;
 const SUMMARY_CHARS = 8_000;
@@ -13,12 +14,8 @@ const SUMMARY_INPUT_CHARS = 24_000;
 
 interface VisibleLine extends TranscriptLine { id: string; chars: number; order: number }
 interface SummaryUnit extends TranscriptLine { fingerprint: string; chars: number }
-interface Cache {
-  route: string;
-  checkpoint: string;
-  covered: readonly string[];
-  summary: string | null;
-}
+/** In-memory form of the persisted entry; the store stamps `updatedAt` itself. */
+type Cache = SummaryCachePayload;
 
 export interface PrepareContextInput {
   llm: LlmStreamPort;
@@ -92,8 +89,10 @@ function splitHistory(lines: readonly VisibleLine[]): { older: VisibleLine[]; re
 /**
  * Own one preparer per live Agent. Forks/replacements get another preparer;
  * compaction and edits are recognized from the current derived surface itself.
+ * When a store is supplied, a validated summary prefix also survives plugin
+ * reloads and host restarts.
  */
-export function createContextPreparer(): {
+export function createContextPreparer(store?: SummaryCacheStore): {
   prepare(input: PrepareContextInput): Promise<PreparedContext>;
   clear(): void;
 } {
@@ -146,11 +145,14 @@ export function createContextPreparer(): {
       const prefix = [...(useBaseline ? [] : checkpoints), ...older]
         .sort((left, right) => left.order - right.order).flatMap(units);
       const keys = prefix.map(unit => unit.fingerprint);
-      const reusable = cache?.route === route && cache.checkpoint === checkpoint
-        && cache.covered.length <= keys.length
-        && cache.covered.every((key, index) => key === keys[index]);
-      let covered = reusable && cache ? cache.covered.length : 0;
-      let summary = reusable && cache ? cache.summary : useBaseline ? baseline : null;
+      // A fresh process can resume the validated prefix from disk; the existing
+      // route/checkpoint/prefix comparison below rejects anything stale.
+      const restored = cache ?? (store && input.sessionId ? store.load(input.sessionId) : undefined);
+      const reusable = restored !== undefined && restored.route === route && restored.checkpoint === checkpoint
+        && restored.covered.length <= keys.length
+        && restored.covered.every((key, index) => key === keys[index]);
+      let covered = reusable && restored ? restored.covered.length : 0;
+      let summary = reusable && restored ? restored.summary : useBaseline ? baseline : null;
 
       while (covered < prefix.length) {
         input.signal.throwIfAborted();
@@ -169,8 +171,12 @@ export function createContextPreparer(): {
         summary = updated;
         covered = end;
         // A successful prefix is safe to reuse if a later chunk fails or times
-        // out. Partial progress is private, never a placeholder or a draft.
-        if (generation === currentGeneration) cache = { route, checkpoint, covered: keys.slice(0, covered), summary };
+        // out. Partial progress is private, never a placeholder or a draft, but
+        // persisting it lets a restarted process resume without paying again.
+        if (generation === currentGeneration) {
+          cache = { route, checkpoint, covered: keys.slice(0, covered), summary };
+          if (store && input.sessionId) store.save(input.sessionId, cache);
+        }
       }
       input.signal.throwIfAborted();
       return { summary, recent };

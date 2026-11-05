@@ -8,6 +8,7 @@ import type {} from '@deepseek-ai/cordis-plugin-loader';
 import z from '@deepseek-ai/schemastery';
 import { generateSuggestion, type LlmStreamPort } from './generation.js';
 import { createContextPreparer } from './context.js';
+import { createSummaryCacheStore, type SummaryCacheStore } from './summary-cache.js';
 import { CLIENT_DIAGNOSTICS, DIAGNOSTIC_ENDPOINT, DEFAULT_CONFIG, RPC_ENDPOINT, type NextInputConfig, type SuggestionRequest, type SuggestionResponse } from './protocol.js';
 
 export const name = 'next-input';
@@ -57,7 +58,8 @@ function failure(): ConnectionRpcResult<SuggestionResponse> {
 }
 
 /** Separate domain state from the Connection envelope and Cordis effect lifecycle. */
-export function createSuggestionHost(ports: HostPorts, config: () => NextInputConfig, diagnostic: (code: string) => void = () => {}) {
+export function createSuggestionHost(ports: HostPorts, config: () => NextInputConfig,
+  diagnostic: (code: string) => void = () => {}, summaryCache?: SummaryCacheStore) {
   const active = new Set<ActiveSuggestion>();
   let closed = false;
   let revision = 0;
@@ -92,7 +94,7 @@ export function createSuggestionHost(ports: HostPorts, config: () => NextInputCo
         const route = agent.session.requestHeader()?.config;
         if (!route?.provider || !route.model) { diagnostic('host-route-missing'); return nullResult(request); }
         let context = contexts.get(agent);
-        if (!context) { context = createContextPreparer(); contexts.set(agent, context); }
+        if (!context) { context = createContextPreparer(summaryCache); contexts.set(agent, context); }
         stage = 'context';
         const prepared = await context.prepare({ llm: ports.llm, route, messages: agent.session.deriveMessages(), signal: combined, diagnostic, sessionId: agent.session.id });
         if (combined.aborted || revision !== capturedRevision || !eligible(request, agent)) return nullResult(request);
@@ -135,7 +137,7 @@ export function apply(ctx: Context, refs: Config): void {
     timeoutMs: refs.timeoutMs.get(), maxSuggestionChars: refs.maxSuggestionChars.get() });
   const diagnostic = createDiagnostics();
   diagnostic('host-loaded');
-  const host = createSuggestionHost({ agents: ctx.agents, llm: ctx.llm }, config, diagnostic);
+  const host = createSuggestionHost({ agents: ctx.agents, llm: ctx.llm }, config, diagnostic, createSummaryCacheStore());
   ctx.effect(() => () => host.dispose());
   ctx.on('agent/status', ({ agent, status }) => { if (status === 'running') host.invalidate(agent); });
   ctx.on('agent/inbox/inserted', ({ agent }) => host.invalidate(agent));

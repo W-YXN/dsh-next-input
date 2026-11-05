@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import type { ContentBlock, GenerateOptions, Message } from '@deepseek-ai/dsh-llm';
+import type { SessionId } from '@deepseek-ai/dsh-session';
 import { createContextPreparer, type PrepareContextInput } from '../src/context.js';
 import type { LlmStreamPort, TranscriptLine } from '../src/generation.js';
+import { createSummaryCacheStore } from '../src/summary-cache.js';
 
 interface SummaryPayload { previousSummary: string | null; conversation: TranscriptLine[] }
 function message(id: string, text: string, role: Message['role'] = 'user', kind = role === 'assistant' ? 'model' : 'user', blocks: ContentBlock[] = []): Message {
@@ -239,4 +244,37 @@ test('summary output exceeding the streaming guard fails and is not cached', asy
   const result = await f.preparer.prepare(f.input(history(20)));
   assert.equal(result.summary, 'Valid summary');
   assert.equal(f.calls[1].payload.previousSummary, null);
+});
+
+test('a persisted summary prefix survives a restart and is rejected when the surface changes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'next-input-context-'));
+  try {
+    const store = createSummaryCacheStore(root);
+    const f = fixture();
+    const sessionId = 'session-persisted' as unknown as SessionId;
+    const first = await createContextPreparer(store).prepare({ ...f.input(history(20)), sessionId });
+    assert.equal(first.summary, 'Summary 1');
+    assert.equal(f.calls.length, 1);
+
+    // A new preparer stands in for a restarted host: the stored prefix is reused
+    // without another model call.
+    const restarted = await createContextPreparer(store).prepare({ ...f.input(history(20)), sessionId });
+    assert.deepEqual(restarted, first);
+    assert.equal(f.calls.length, 1);
+
+    // Editing an earlier message invalidates the persisted prefix.
+    const edited = history(21);
+    edited[0] = message('message-0', 'The constraint was explicitly changed.');
+    const invalidated = await createContextPreparer(store).prepare({ ...f.input(edited), sessionId });
+    assert.equal(f.calls.length, 2);
+    assert.equal(f.calls[1].payload.previousSummary, null);
+    assert.equal(invalidated.summary, 'Summary 2');
+
+    // The replacement prefix is persisted too and survives another restart.
+    const resumed = await createContextPreparer(store).prepare({ ...f.input(edited), sessionId });
+    assert.deepEqual(resumed, invalidated);
+    assert.equal(f.calls.length, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
