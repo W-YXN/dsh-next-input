@@ -17,7 +17,10 @@ export interface NextInputConfig {
 export const DEFAULT_CONFIG: Readonly<NextInputConfig> = Object.freeze({
   enabled: true,
   maxRetries: 3,
-  timeoutMs: 45_000,
+  // A cold long-session preparation summarizes several chunks before the
+  // suggestion call; 45s aborted those (observed 78s). The setting stays capped
+  // at 120000 in the Config schema, so the default is the ceiling.
+  timeoutMs: 120_000,
   maxSuggestionChars: 240,
 });
 
