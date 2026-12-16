@@ -6,6 +6,8 @@ import vm from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const manifest = JSON.parse(await readFile('package.json', 'utf8'));
+assert.equal(manifest.engines?.dsh, '^0.3.0-rc.2');
+assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-session-status'));
 const source = await readFile('dist/client.js', 'utf8');
 let record;
 vm.runInNewContext(source, {
@@ -17,11 +19,12 @@ const requestedModules = [];
 const plugin = record.factory((specifier) => {
   requestedModules.push(specifier);
   if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
-  if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return {};
+  if (specifier === '@deepseek-ai/dsh-client-ui-primitives/client') return {};
   throw new Error(`Browser factory imported unsupported module ${specifier}`);
 });
 assert.equal(typeof plugin.apply, 'function');
 assert.ok(Array.isArray(plugin.inject));
+assert.ok(plugin.inject.includes('uiSession.sessionStatus'));
 assert.ok(!requestedModules.some((specifier) => specifier.startsWith('node:')));
 
 const host = await import('../dist/index.js');

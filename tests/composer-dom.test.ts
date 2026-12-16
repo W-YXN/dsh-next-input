@@ -66,6 +66,22 @@ test('captures an updated stock placeholder and restores the latest default', as
   assert.equal(f.editor.getAttribute('data-placeholder'), 'New default');
 });
 
+test('borrows the placeholder text inside the DSH 0.3 chain fallback and accepts Tab', () => {
+  const f = fixture();
+  f.placeholder.innerHTML = '<span data-slot="conversation.input.placeholder" data-plugin="conversation" '
+    + 'style="display: contents">Default</span>';
+  const textNode = f.placeholder.firstElementChild!.firstChild;
+  f.binding.setSuggestion('Continue with the implementation.');
+  assert.equal(f.placeholder.firstElementChild!.firstChild, textNode);
+  assert.equal(f.placeholder.textContent, 'Continue with the implementation.');
+  assert.equal(f.editor.getAttribute('data-placeholder'), 'Continue with the implementation.');
+  assert.equal(f.tab().defaultPrevented, true);
+  assert.deepEqual(f.inserted, ['Continue with the implementation.']);
+  assert.equal(f.placeholder.textContent, 'Default');
+  assert.equal(f.editor.getAttribute('aria-label'), 'Default');
+  f.binding.dispose();
+});
+
 test('only consumes plain Tab after successful insertion', () => {
   const f = fixture();
   f.binding.setSuggestion('Suggested reply');
@@ -122,7 +138,7 @@ test('manual input hides suggestions synchronously, and composition blocks Tab',
 
 test('a changed or incompatible composer degrades silently and disposal removes listeners', () => {
   const f = fixture();
-  f.placeholder.innerHTML = '<span>Default</span>';
+  f.placeholder.innerHTML = '<span>Def</span><span>ault</span>';
   f.binding.setSuggestion('Suggested reply');
   assert.equal(f.placeholder.textContent, 'Default');
   assert.equal(f.tab().defaultPrevented, false);

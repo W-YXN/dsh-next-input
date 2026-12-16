@@ -1,5 +1,7 @@
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { GenerateOptions, LlmCallConfig, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm';
+// The shared compaction purpose is declared by its producer in DSH 0.3.
+import type {} from '@deepseek-ai/dsh-compaction-basic';
 
 // The streaming guard counts UTF-16 code units, including text block replacements.
 // A completed summary may exceed its requested target, but never this bound.

@@ -1,5 +1,5 @@
 /**
- * Small presentation adapter for the stock DSH 0.2.1-rc.2 composer. The public
+ * Small presentation adapter for the stock DSH 0.3 composer. The public
  * inputActions own edits; this adapter only borrows its placeholder and key
  * event surface. All selectors remain inside the slot's own composer card.
  */
@@ -43,8 +43,26 @@ export function bindComposerDom(marker: HTMLElement, options: ComposerDomOptions
   };
 
   const editorOf = () => card.querySelector<HTMLElement>('[data-composer-input]');
-  const textNodeOf = (element: HTMLElement | null): ChildNode | null =>
-    element?.childNodes.length === 1 && element.firstChild?.nodeType === 3 ? element.firstChild : null;
+  // DSH 0.3 renders the empty-editor placeholder through a chain slot, whose
+  // fallback text sits inside a display:contents anchor. Borrow that single
+  // non-whitespace text node, or the direct text node of the stock layout.
+  const textNodeOf = (element: HTMLElement | null): ChildNode | null => {
+    if (!element) return null;
+    let found: ChildNode | null = null;
+    const visit = (node: Node): boolean => {
+      for (const child of node.childNodes) {
+        if (child.nodeType === 3) {
+          if ((child.nodeValue ?? '').trim() === '') continue;
+          if (found !== null) return false;
+          found = child;
+        } else if (!visit(child)) {
+          return false;
+        }
+      }
+      return true;
+    };
+    return visit(element) ? found : null;
+  };
   const restoreAttribute = (element: HTMLElement, name: string, value: string | null) => {
     if (value === null) element.removeAttribute(name);
     else element.setAttribute(name, value);

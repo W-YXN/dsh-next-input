@@ -1,17 +1,18 @@
 import * as React from 'react';
-import { SettingsForm, SettingsFormModel, SettingsValueField } from '@deepseek-ai/dsh-client-ui-primitives';
-import type { SettingsFieldSpec, SettingsFieldState, SettingsFormActions, SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives';
+import { SettingsForm, SettingsFormModel, SettingsValueField } from '@deepseek-ai/dsh-client-ui-primitives/client';
+import type { SettingsFieldSpec, SettingsFieldState, SettingsFormActions, SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives/client';
 import type { Context } from '@deepseek-ai/cordis';
 import type { ISessions, SessionEventSource, SessionEventWindow } from '@deepseek-ai/dsh-api-session-controller/client';
 import type { IConversation } from '@deepseek-ai/dsh-client-ui-conversation/client';
-import type { UiSession } from '@deepseek-ai/dsh-client-ui-session/client';
+import type { UiSessionService } from '@deepseek-ai/dsh-client-ui-session/client';
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client';
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client';
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client';
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client';
 import type {} from '@deepseek-ai/dsh-client-ui-session/client';
+import type {} from '@deepseek-ai/dsh-client-ui-session-status/client';
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client';
 import type {} from '@deepseek-ai/dsh-client-locale/client';
 import type {} from '@deepseek-ai/dsh-client-connection/client';
@@ -106,7 +107,7 @@ function SuggestionOverlay(props: OverlayProps) {
   const idle = !session.running && !session.removed && session.openState === 'open'
     && !session.awaitingFirstTurn && session.pendingSubmissions.length === 0
     && input.phase === 'plain' && input.queue.length === 0 && pendingInteraction === undefined
-    && session.subagent?.parentAvailable !== false;
+    && session.subagent === null;
   const live = React.useRef({ input, idle, enabled, roundId, draftEmpty });
   live.current = { input, idle, enabled, roundId, draftEmpty };
   const diagnosticState: ClientDiagnostic = config.status !== 'ready' ? 'config-pending'
@@ -226,13 +227,13 @@ function integerField(field: string, minimum: number, maximum: number): Settings
   };
 }
 
-export const inject = ['slots', 'locale', 'configForms', 'sessions', 'connection', 'conversation', 'uiSession'];
+export const inject = ['slots', 'locale', 'configForms', 'sessions', 'connection', 'conversation', 'uiSession', 'uiSession.sessionStatus'];
 /** Host and Client have separate Cordis worlds, despite shared declaration names. */
 type ClientContext = Pick<Context, 'effect' | 'slots' | 'locale' | 'configForms'> & {
   sessions: ISessions;
   connection: ConnectionHandle;
   conversation: IConversation;
-  uiSession: UiSession;
+  uiSession: UiSessionService;
 };
 export function apply(ctx: ClientContext) {
   ctx.effect(() => ctx.locale.register(LOCALE_NS, dictionaries), 'next-input: dictionaries');
@@ -302,7 +303,7 @@ export function apply(ctx: ClientContext) {
       const status = ctx.uiSession.sessionStatus.getSnapshot().get(binding.sessionId);
       return !session.running && !session.removed && session.openState === 'open'
         && !session.awaitingFirstTurn && session.pendingSubmissions.length === 0
-        && session.subagent?.parentAvailable !== false && status?.pendingInteraction === undefined
+        && session.subagent === null && status?.pendingInteraction === undefined
         && status?.running !== true && input.phase === 'plain' && input.queue.length === 0
         && input.draft === '' && input.attachmentIds.length === 0 && input.occurrences.length === 0;
     } catch {

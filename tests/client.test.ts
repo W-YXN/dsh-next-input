@@ -28,7 +28,7 @@ function useSource<T>(source: ReturnType<typeof observable<T>>) {
 async function browserPlugin() {
   const output = await build({
     entryPoints: ['src/client.tsx'], bundle: true, write: false, format: 'cjs', platform: 'browser',
-    external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives'],
+    external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives/client'],
   });
   const module = { exports: {} as AnyRecord };
   const require = createRequire(import.meta.url);
@@ -41,7 +41,7 @@ async function browserPlugin() {
   }
   runInNewContext(output.outputFiles[0].text, {
     module, exports: module.exports, AbortController, setTimeout, clearTimeout,
-    require: (id: string) => id === '@deepseek-ai/dsh-client-ui-primitives'
+    require: (id: string) => id === '@deepseek-ai/dsh-client-ui-primitives/client'
       ? { SettingsFormModel, SettingsForm: () => null, SettingsValueField: () => null } : require(id),
   });
   return module.exports;
@@ -84,9 +84,9 @@ async function harness() {
       }) })) } },
   });
   const overlay = registration.get('conversation.input.overlay')!;
-  function addSession(id: string, seq: number) {
+  function addSession(id: string, seq: number, subagent: AnyRecord | null = null) {
     const session = observable({ sessionId: id, running: false, removed: false, openState: 'open',
-      awaitingFirstTurn: false, pendingSubmissions: [], subagent: null });
+      awaitingFirstTurn: false, pendingSubmissions: [], subagent });
     const input = observable({ draft: '', draftRev: 1, attachmentIds: [], occurrences: [], phase: 'plain', queue: [] });
     const eventSource = observable({ entries: [{ type: 'event', event: { type: 'turn/end', seq, data: {}, time: 1 } }] });
     const binding = { sessionId: id, session, eventSource, ctx: { input } };
@@ -140,8 +140,11 @@ async function harness() {
       const event = new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
       container.querySelector('[data-composer-input]')!.dispatchEvent(event); return event;
     },
-    close() {
+    async close() {
       flushSync(() => root.unmount());
+      // React 19 development schedules passive-effect work with setImmediate
+      // and reads window.event there; let it settle before restoring globals.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
       for (const cleanup of cleanups.reverse()) cleanup?.();
       for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'MutationObserver']) {
         if (before[key]) Object.defineProperty(globalThis, key, before[key]);
@@ -151,6 +154,24 @@ async function harness() {
     },
   };
 }
+
+test('client waits for the DSH 0.3 session status service', async () => {
+  const plugin = await browserPlugin();
+  assert.ok(plugin.inject.includes('uiSession'));
+  assert.ok(plugin.inject.includes('uiSession.sessionStatus'));
+});
+
+test('subagent sessions do not request suggestions', async () => {
+  const h = await harness();
+  try {
+    h.addSession('A', 10, { address: { parentSessionId: 'root', mode: 'continuable' } });
+    h.render('A');
+    await h.settle();
+    assert.equal(h.requests.length, 0);
+    assert.equal(h.placeholder, 'Default');
+    assert.equal(h.tab().defaultPrevented, false);
+  } finally { await h.close(); }
+});
 
 test('real React StrictMode keeps the replayed composer live and sends only four wire fields', async () => {
   const h = await harness();
@@ -167,7 +188,7 @@ test('real React StrictMode keeps the replayed composer live and sends only four
     assert.equal(h.tab().defaultPrevented, true);
     assert.equal(session.input.getSnapshot().draft, 'Current reply');
     assert.equal(h.placeholder, 'Default');
-  } finally { h.close(); }
+  } finally { await h.close(); }
 });
 
 test('session switching cancels old replies and resets an unfinished IME composition', async () => {
@@ -190,7 +211,7 @@ test('session switching cancels old replies and resets an unfinished IME composi
     assert.equal(h.placeholder, 'New session reply');
     assert.equal(h.tab().defaultPrevented, true);
     assert.equal(b.input.getSnapshot().draft, 'New session reply');
-  } finally { h.close(); }
+  } finally { await h.close(); }
 });
 
 test('live store guards reject Tab and responses before a React render catches up', async () => {
@@ -217,7 +238,7 @@ test('live store guards reject Tab and responses before a React render catches u
     assert.equal(h.placeholder, 'Default');
     assert.equal(h.tab().defaultPrevented, false);
     assert.equal(a.input.getSnapshot().draft, 'manual ');
-  } finally { h.close(); }
+  } finally { await h.close(); }
 });
 
 test('new completed rounds and settings changes start clean and discard earlier results', async () => {
@@ -242,7 +263,7 @@ test('new completed rounds and settings changes start clean and discard earlier 
     h.requests.at(-1)!.finish('After settings change');
     await h.settle();
     assert.equal(h.placeholder, 'After settings change');
-  } finally { h.close(); }
+  } finally { await h.close(); }
 });
 
 test('waits for configuration readiness and a disabling write blocks Tab immediately', async () => {
@@ -262,7 +283,7 @@ test('waits for configuration readiness and a disabling write blocks Tab immedia
     assert.equal(h.tab().defaultPrevented, false);
     await h.settle();
     assert.equal(h.placeholder, 'Default');
-  } finally { h.close(); }
+  } finally { await h.close(); }
 });
 
 test('manual input followed by deletion stays opted out across configuration and Session changes', async () => {
@@ -298,7 +319,7 @@ test('manual input followed by deletion stays opted out across configuration and
     await h.settle();
     assert.equal(h.placeholder, 'A new round reply');
     assert.equal(h.tab().defaultPrevented, true);
-  } finally { h.close(); }
+  } finally { await h.close(); }
 });
 
 test('accepted suggestions stay consumed after deletion and a Session generation remount', async () => {
@@ -330,7 +351,7 @@ test('accepted suggestions stay consumed after deletion and a Session generation
     h.render('A');
     await h.settle();
     assert.equal(h.requests.filter(request => request.payload.sessionId === 'A').length, previousCount + 1);
-  } finally { h.close(); }
+  } finally { await h.close(); }
 });
 
 test('native manual input opts out of the actual completed round before React renders it', async () => {
@@ -357,5 +378,5 @@ test('native manual input opts out of the actual completed round before React re
     await h.settle();
     assert.equal(h.requests.length, previousCount + 1);
     assert.equal(h.requests.at(-1)!.payload.roundId, '30');
-  } finally { h.close(); }
+  } finally { await h.close(); }
 });

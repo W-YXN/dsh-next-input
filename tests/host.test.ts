@@ -3,14 +3,14 @@ import test from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import type { Agent, AgentRegistry } from '@deepseek-ai/dsh-agent';
 import { createAssistantMessage, createUserMessage, type GenerateOptions, type LlmRuntime, type StreamChunk } from '@deepseek-ai/dsh-llm';
-import { HostConnectionService, type ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection';
+import { ConnectionAuthentication, HostConnectionService, type ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection';
 import { Config, apply, createSuggestionHost, inject, name, parseSuggestionRequest, type HostPorts } from '../src/index.js';
 import { DEFAULT_CONFIG, RPC_ENDPOINT, type NextInputConfig, type SuggestionRequest } from '../src/protocol.js';
 
 const request: SuggestionRequest = { sessionId: 'session-1', roundId: '20', requestId: 1, requestedAt: 100 };
 const signal = () => new AbortController().signal;
 function setup(stream?: (options: GenerateOptions) => AsyncIterable<StreamChunk>) {
-  const state = { status: 'idle', origin: 'human', roots: true, live: true, pending: 0,
+  const state = { status: 'idle', origin: 'human', live: true, pending: 0,
     events: [{ type: 'turn/end', seq: 20, data: { reason: { kind: 'completed' } } }] };
   const calls: GenerateOptions[] = [];
   const agent = {
@@ -23,7 +23,7 @@ function setup(stream?: (options: GenerateOptions) => AsyncIterable<StreamChunk>
     },
   } as unknown as Agent;
   const ports: HostPorts = {
-    agents: { get: () => state.live ? agent : undefined, roots: () => state.roots ? [agent] : [] },
+    agents: { get: () => state.live ? agent : undefined },
     llm: { async *stream(options) {
       calls.push(options);
       if (stream) yield* stream(options);
@@ -64,7 +64,6 @@ test('busy, queued, stale, failed, child and detached sessions produce no model 
     (fixture: ReturnType<typeof setup>) => { fixture.state.events[0].seq = 21; },
     (fixture: ReturnType<typeof setup>) => { fixture.state.events[0].data.reason.kind = 'error'; },
     (fixture: ReturnType<typeof setup>) => { fixture.state.origin = 'subagent'; },
-    (fixture: ReturnType<typeof setup>) => { fixture.state.roots = false; },
     (fixture: ReturnType<typeof setup>) => { fixture.state.live = false; },
     (fixture: ReturnType<typeof setup>) => { fixture.state.events.push({ type: 'turn/start', seq: 21, data: { reason: { kind: 'running' } } }); },
   ]) {
@@ -242,10 +241,13 @@ test('exact Connection route preserves RPC envelopes without occupying the Gatew
 test('native Cordis registration removes the route and aborts hanging generation during unload', async () => {
   const fixture = setup();
   const ctx = new Context();
-  const providers = ctx.plugin({ name: 'test-host-providers', apply(providerCtx: Context) {
-    providerCtx.provide('agents', fixture.ports.agents as AgentRegistry);
+  const providers = ctx.plugin({ name: 'test-host-providers', async apply(providerCtx: Context) {
+    providerCtx.provide('agents', fixture.ports.agents as unknown as AgentRegistry);
     providerCtx.provide('llm', fixture.ports.llm as LlmRuntime);
-    new HostConnectionService(providerCtx, [], {} as ConstructorParameters<typeof HostConnectionService>[2]);
+    new ConnectionAuthentication(providerCtx);
+    await providerCtx.inject(['connection.authentication'], (connectionCtx) => {
+      new HostConnectionService(connectionCtx, []);
+    }).await();
   } });
   try {
     await providers.await();
@@ -254,7 +256,7 @@ test('native Cordis registration removes the route and aborts hanging generation
     const connection = ctx.get('connection');
     assert.ok(connection);
     const shared = connection.createSharedFetchHandler('/api');
-    // 0.2.1 dispatches as an explicit Peer; the shared browser Peer is the owner.
+    // DSH dispatches as an explicit Peer; the shared browser Peer is the owner.
     const peer = connection.browserPeer;
     const fetchRequest = () => new Request('http://localhost/api/next-input/suggest', {
       method: 'POST', headers: { 'content-type': 'application/json' },

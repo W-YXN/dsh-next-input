@@ -19,10 +19,10 @@ const client = await build({
   platform: 'browser',
   format: 'cjs',
   target: 'es2022',
-  external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives'],
+  external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives/client'],
   metafile: true,
 });
-const allowed = new Set(['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives']);
+const allowed = new Set(['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives/client']);
 for (const output of Object.values(client.metafile.outputs)) {
   for (const dependency of output.imports) {
     if (dependency.external && !allowed.has(dependency.path)) {

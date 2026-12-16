@@ -14,7 +14,7 @@ import { CLIENT_DIAGNOSTICS, DIAGNOSTIC_ENDPOINT, DEFAULT_CONFIG, RPC_ENDPOINT, 
 export const name = 'next-input';
 export const inject = ['agents', 'llm', 'connection'];
 
-/** Config references integrate directly with the Harness 0.2.0 SettingsForms. */
+/** Config references integrate directly with the Harness 0.3 SettingsForms. */
 export const Config = z.object({
   enabled: z.boolean().default(DEFAULT_CONFIG.enabled).description('Suggest the next reply when the assistant finishes.').volatile(),
   maxRetries: z.number().step(1).min(0).max(10).default(DEFAULT_CONFIG.maxRetries).description('Additional attempts after a failed suggestion request.').volatile(),
@@ -24,7 +24,7 @@ export const Config = z.object({
 export type Config = { [Key in keyof NextInputConfig]: Volatile<NextInputConfig[Key]> };
 
 export interface HostPorts {
-  agents: { get(id: SessionId): Agent | undefined; roots(): Agent[] };
+  agents: { get(id: SessionId): Agent | undefined };
   llm: LlmStreamPort;
 }
 
@@ -71,7 +71,7 @@ export function createSuggestionHost(ports: HostPorts, config: () => NextInputCo
     if (closed || !config().enabled) return;
     const agent = ports.agents.get(request.sessionId as SessionId);
     if (!agent || (expected && agent !== expected) || agent.id !== request.sessionId || agent.session.id !== request.sessionId) return;
-    if (!ports.agents.roots().includes(agent) || agent.session.header.origin === 'subagent') return;
+    if (agent.session.header.origin === 'subagent') return;
     if (agent.status !== 'idle' || agent.inbox.nextTurn.length !== 0 || agent.inbox.nextStep.length !== 0) return;
     return latestCompletedRound(agent) === request.roundId ? agent : undefined;
   }
